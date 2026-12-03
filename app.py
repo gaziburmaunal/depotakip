@@ -11,6 +11,15 @@ supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 st.set_page_config(page_title="Gaziburma Ünal - Depo Stok", layout="wide")
 st.title("📦 Gaziburma Ünal — Depo Stok Takip")
 
+
+# Türkçe karakterleri normalize eden yardımcı fonksiyon
+def metin_temizle(metin: str) -> str:
+    if not metin:
+        return ""
+    ceviri = str.maketrans("çğıöşüÇĞİÖŞÜİI", "cgiosucgiosuii")
+    return metin.translate(ceviri).lower().strip()
+
+
 tab1, tab2, tab3 = st.tabs([
     "⚡ Hızlı Giriş / Çıkış",
     "📊 Mevcut Stok & Excel",
@@ -21,36 +30,76 @@ tab1, tab2, tab3 = st.tabs([
 urunler_res = supabase.table("urunler").select("*").order("urun_adi").execute()
 urunler_listesi = urunler_res.data if urunler_res.data else []
 
-# --- SEKME 1: DEPOCU EKRANI (HIZLI GİRİŞ / ÇIKIŞ & GERİ AL) ---
+# --- SEKME 1: DEPOCU EKRANI (AKILLI ARAMA + HIZLI GİRİŞ / ÇIKIŞ & GERİ AL) ---
 with tab1:
     st.subheader("🔄 Stok Hareketi Gir")
 
     if urunler_listesi:
-        secenekler = {
-            f"{u['urun_adi']} ({u.get('tedarikci') or 'Genel'}) [{u['barkod']}]": u["barkod"]
-            for u in urunler_listesi
-        }
-
-        with st.form("hareket_formu", clear_on_submit=True):
-            secilen_etiket = st.selectbox(
-                "Ürün Seç (Yazarak Arayabilirsiniz)",
-                options=list(secenekler.keys())
+        # 1) Tedarikçi ön-filtresi ve Akıllı Arama Kutusu (Form dışında ki anlık süzsün)
+        col_ara, col_ted = st.columns([2, 1])
+        with col_ara:
+            arama_metni = st.text_input(
+                "🔍 Ürün Ara veya Barkod Okut",
+                placeholder="Örn: poset, 1kg kutu, 8oz veya barkod..."
             )
-            islem_tipi = st.radio("İşlem Tipi", ["GIRIS", "CIKIS"], horizontal=True)
-            miktar = st.number_input("Miktar", min_value=0.1, step=1.0, value=1.0)
-            aciklama = st.text_input("Açıklama / İrsaliye No (İsteğe Bağlı)")
-            kaydet_butonu = st.form_submit_button("✅ Kaydet", use_container_width=True)
+        with col_ted:
+            tedarikciler_tab1 = sorted(list({u.get("tedarikci") or "GENEL" for u in urunler_listesi}))
+            secilen_ted_tab1 = st.selectbox("Tedarikçi Filtresi", ["TÜMÜ"] + tedarikciler_tab1, key="ted_tab1")
 
-            if kaydet_butonu:
-                secilen_barkod = secenekler[secilen_etiket]
-                supabase.table("stok_hareketleri").insert({
-                    "barkod": secilen_barkod,
-                    "islem_tipi": islem_tipi,
-                    "miktar": miktar,
-                    "aciklama": aciklama
-                }).execute()
-                st.success(f"İşlendi: {secilen_etiket} -> {miktar} {islem_tipi}")
-                st.rerun()
+        # Akıllı filtreleme mantığı
+        temiz_arama = metin_temizle(arama_metni)
+        kelimeler = temiz_arama.split()
+
+        # Önce tam barkod eşleşmesi var mı kontrol et
+        tam_barkod_eslesmesi = [
+            u for u in urunler_listesi
+            if temiz_arama and metin_temizle(u.get("barkod", "")) == temiz_arama
+        ]
+
+        if tam_barkod_eslesmesi:
+            filtrelenmis_urunler = tam_barkod_eslesmesi
+        else:
+            filtrelenmis_urunler = []
+            for u in urunler_listesi:
+                u_ted = u.get("tedarikci") or "GENEL"
+                if secilen_ted_tab1 != "TÜMÜ" and u_ted != secilen_ted_tab1:
+                    continue
+
+                birlesik_metin = metin_temizle(
+                    f"{u.get('urun_adi', '')} {u_ted} {u.get('barkod', '')}"
+                )
+                if all(kelime in birlesik_metin for kelime in kelimeler):
+                    filtrelenmis_urunler.append(u)
+
+        if filtrelenmis_urunler:
+            st.caption(f"🔎 Eşleşen ürün sayısı: **{len(filtrelenmis_urunler)}**")
+            secenekler = {
+                f"{u['urun_adi']} ({u.get('tedarikci') or 'Genel'}) [{u['barkod']}]": u["barkod"]
+                for u in filtrelenmis_urunler
+            }
+
+            with st.form("hareket_formu", clear_on_submit=True):
+                secilen_etiket = st.selectbox(
+                    "Seçilen Ürün",
+                    options=list(secenekler.keys())
+                )
+                islem_tipi = st.radio("İşlem Tipi", ["GIRIS", "CIKIS"], horizontal=True)
+                miktar = st.number_input("Miktar", min_value=0.1, step=1.0, value=1.0)
+                aciklama = st.text_input("Açıklama / İrsaliye No (İsteğe Bağlı)")
+                kaydet_butonu = st.form_submit_button("✅ Kaydet", use_container_width=True)
+
+                if kaydet_butonu:
+                    secilen_barkod = secenekler[secilen_etiket]
+                    supabase.table("stok_hareketleri").insert({
+                        "barkod": secilen_barkod,
+                        "islem_tipi": islem_tipi,
+                        "miktar": miktar,
+                        "aciklama": aciklama
+                    }).execute()
+                    st.success(f"İşlendi: {secilen_etiket} -> {miktar} {islem_tipi}")
+                    st.rerun()
+        else:
+            st.warning("⚠️ Aramanızla eşleşen ürün bulunamadı. Yazımı veya tedarikçi filtresini kontrol edin.")
     else:
         st.warning("Sistemde henüz kayıtlı ürün yok.")
 
@@ -113,7 +162,6 @@ with tab2:
         ]
         temiz_tablo = tablo[gosterim_kolonlari]
 
-        # Excel (.xlsx) dosyasını hafızada oluştur
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
             temiz_tablo.to_excel(writer, index=False, sheet_name="Stok Durumu")
